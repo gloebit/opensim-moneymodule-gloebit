@@ -50,6 +50,10 @@ namespace Gloebit.GloebitMoneyModule {
         /// <summary>
         /// MODULE_VERSION is sent to Gloebit on every request, with the OpenSim version, so Gloebit can tell
         /// which grids run a module with signed callbacks.  0.6.0 is the first to send it.
+        ///
+        /// CI's build-dll workflow appends the build, e.g. "0.6.0+build-93" for a tagged release or
+        /// "0.6.0+git-1a2b3c4" otherwise, so Gloebit can tell exactly which DLL a grid runs; a local
+        /// build sends the bare version.
         /// </summary>
         public const string MODULE_VERSION = "0.6.0";
 

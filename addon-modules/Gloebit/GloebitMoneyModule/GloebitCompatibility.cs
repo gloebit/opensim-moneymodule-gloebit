@@ -93,6 +93,24 @@ namespace Gloebit.GloebitMoneyModule {
         }
 
         /// <summary>
+        /// RunningVersionNumber returns the running OpenSim's VersionInfo.VersionNumber, read by
+        /// reflection: referencing the constant directly gives the value this DLL was built
+        /// against, which the compiler copied in.  It falls back to that built-against value if
+        /// the field can't be read.
+        /// </summary>
+        public static string RunningVersionNumber() {
+            try {
+                object running = typeof(OpenSim.VersionInfo).GetField("VersionNumber").GetRawConstantValue();
+                if (running is string runningNumber && runningNumber.Length > 0) {
+                    return runningNumber;
+                }
+            } catch (Exception) {
+                // fall through to the built-against value
+            }
+            return OpenSim.VersionInfo.VersionNumber;
+        }
+
+        /// <summary>
         /// CheckVersion returns a warning when the OpenSim version number or flavour this DLL
         /// was built against differs from the running OpenSim's, or null when they match.
         /// </summary>
