@@ -321,7 +321,9 @@ namespace Gloebit.GloebitMoneyModule
                 int vn4 = -9999;
                 string detectedOSVersion = "unknown";
                 m_opensimVersion = OpenSim.VersionInfo.Version;
-                m_opensimVersionNumber = OpenSim.VersionInfo.VersionNumber;
+                // VersionInfo.Version is a property, so it's the running OpenSim's; VersionNumber is a
+                // constant the compiler copied into this DLL, so read the running value by reflection.
+                m_opensimVersionNumber = GloebitCompatibility.RunningVersionNumber();
                 char[] delimiterChars = { '.' };
                 string[] numbers = m_opensimVersionNumber.Split(delimiterChars, System.StringSplitOptions.RemoveEmptyEntries);
 

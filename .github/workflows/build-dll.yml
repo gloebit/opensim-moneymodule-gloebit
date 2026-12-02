@@ -83,6 +83,23 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install mono-libgdiplus
 
+      - name: Stamp the build into MODULE_VERSION
+        # Sent to Gloebit on every request (X-Gloebit-Module-Version), so this names the exact DLL.
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/build-* ]]; then
+            STAMP="${GITHUB_REF_NAME}"
+          else
+            STAMP="git-${GITHUB_SHA:0:7}"
+          fi
+          FILE=addon-modules/Gloebit/GloebitMoneyModule/GloebitAPI.cs
+          sed -i.bak -E 's/(MODULE_VERSION = ")([0-9][0-9.]*)(")/\1\2+'"$STAMP"'\3/' "$FILE" && rm -f "$FILE.bak"
+          if ! grep -q -- "MODULE_VERSION = \"[0-9][0-9.]*+${STAMP}\"" "$FILE"; then
+            echo "could not stamp MODULE_VERSION in $FILE" >&2
+            exit 1
+          fi
+          grep -- "MODULE_VERSION = " "$FILE"
+
       - name: Copy Gloebit module into OpenSim
         shell: bash
         run: cp -r addon-modules/Gloebit opensim/addon-modules/
