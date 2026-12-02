@@ -121,6 +121,14 @@ namespace Gloebit.GloebitMoneyModule {
          ***************/
 
         /// <summary>
+        /// ReportModuleStartup sends report to Gloebit's /module-report endpoint, signed with this
+        /// app's secret.  See <see cref="GloebitAPI.ReportModuleStartup"/>.
+        /// </summary>
+        public void ReportModuleStartup(OSDMap report) {
+            m_api.ReportModuleStartup(report);
+        }
+
+        /// <summary>
         /// Ask this user on this app to link this agent to their Gloebit account and to authorize
         /// the app to take actions on the agent's behalf which will access that Gloebit account.
         /// Retrieves the GloebitUser for this agent, builds the authorization URL, and asks the 

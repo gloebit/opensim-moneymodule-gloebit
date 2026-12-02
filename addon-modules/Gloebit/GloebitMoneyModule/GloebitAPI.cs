@@ -244,6 +244,67 @@ namespace Gloebit.GloebitMoneyModule {
         }
         
         /// <summary>
+        /// REPORT_TIMEOUT_MS bounds a startup report: ReportModuleStartup aborts the request if no
+        /// response has arrived by then.
+        /// </summary>
+        public const int REPORT_TIMEOUT_MS = 5000;
+
+        // s_reportRejectionLogged is 1 once a rejected (403) startup report has been logged at
+        // Warn, so a misconfigured sim warns once per process rather than once per region.
+        private static int s_reportRejectionLogged = 0;
+
+        /// <summary>
+        /// ReportModuleStartup sends report (this app, region, grid and versions) to Gloebit's
+        /// /module-report endpoint, signed with this app's secret so Gloebit knows it came from
+        /// this app.  It's sent asynchronously and aborted if no response arrives within
+        /// REPORT_TIMEOUT_MS (HttpWebRequest.Timeout doesn't apply to asynchronous requests, so a
+        /// registered wait aborts it).  Call this off the region-startup thread: building the
+        /// request may still do some synchronous work.  The response is only closed; a failure is
+        /// logged at debug level, not as an error, since the report is optional.
+        /// </summary>
+        /// <param name="report">the report's fields, sent as a JSON object.</param>
+        public void ReportModuleStartup(OSDMap report) {
+            bool signModuleReport = true;
+            GloebitUser noUser = null;  // the report is the app's, not a user's
+            HttpWebRequest request = BuildGloebitRequest("module-report", "POST", noUser, "application/json", report, signModuleReport, REPORT_TIMEOUT_MS);
+            if (request == null) {
+                return;
+            }
+            System.Threading.RegisteredWaitHandle timeoutWait = null;
+            object noState = null;
+            IAsyncResult pending = request.BeginGetResponse(ar => {
+                try {
+                    using (WebResponse response = request.EndGetResponse(ar)) {
+                    }
+                } catch (WebException e) {
+                    HttpWebResponse rejected = e.Response as HttpWebResponse;
+                    bool isRejection = rejected != null && rejected.StatusCode == HttpStatusCode.Forbidden;
+                    e.Response?.Dispose();
+                    if (isRejection && System.Threading.Interlocked.Exchange(ref s_reportRejectionLogged, 1) == 0) {
+                        // Gloebit didn't recognize the app or its signature: likely a wrong GLBKey or GLBSecret.
+                        m_log.WarnFormat("[GLOEBITMONEYMODULE] Gloebit rejected this sim's startup report (403); check GLBKey and GLBSecret.  Further rejections are logged at debug.");
+                    } else {
+                        m_log.DebugFormat("[GLOEBITMONEYMODULE] Startup report not accepted: {0}", e.Message);
+                    }
+                } catch (Exception e) {
+                    m_log.DebugFormat("[GLOEBITMONEYMODULE] Startup report failed: {0}", e.Message);
+                } finally {
+                    // Done: drop the timeout below.  (If this runs before it's registered, the wait
+                    // still sees the completed handle and does nothing.)
+                    timeoutWait?.Unregister(null);
+                }
+            }, noState);
+            // Abort the request if it hasn't completed within REPORT_TIMEOUT_MS; the callback above
+            // then sees a WebException (RequestCanceled) and logs it at debug.
+            bool executeOnlyOnce = true;
+            timeoutWait = System.Threading.ThreadPool.RegisterWaitForSingleObject(pending.AsyncWaitHandle, (state, timedOut) => {
+                if (timedOut) {
+                    request.Abort();
+                }
+            }, noState, REPORT_TIMEOUT_MS, executeOnlyOnce);
+        }
+
+        /// <summary>
         /// Begins request to exchange an authorization code granted from the Authorize endpoint for an access token necessary for enacting Gloebit functionality on behalf of this user.
         /// This begins the second phase of the OAuth2 process.  It is activated by the redirect_uri of the Authorize function.
         /// This occurs completely behind the scenes for security purposes.
@@ -1130,13 +1191,21 @@ namespace Gloebit.GloebitMoneyModule {
         /// <param name="user">GloebitUser object for this authenticated user if one exists.</param>
         /// <param name="content_type">content type of post/put request  -- eg: "application/json", "application/x-www-form-urlencoded".</param>
         /// <param name="paramMap">parameter map for body of request.</param>
-        private HttpWebRequest BuildGloebitRequest(string relativeURL, string method, GloebitUser user, string contentType = "", OSDMap paramMap = null) {
+        /// <param name="signModuleReport">if true, sign the body as a startup report (X-Gloebit-Signature).</param>
+        /// <param name="timeoutMs">if positive, the request's Timeout and ReadWriteTimeout (synchronous calls only); otherwise the defaults.</param>
+        private HttpWebRequest BuildGloebitRequest(string relativeURL, string method, GloebitUser user, string contentType = "", OSDMap paramMap = null, bool signModuleReport = false, int timeoutMs = 0) {
             
             // combine Gloebit base url with endpoint and query args in relative url.
             Uri requestURI = new Uri(m_url, relativeURL);
         
             // Create http web request from URL
             HttpWebRequest request = (HttpWebRequest) WebRequest.Create(requestURI);
+            if (timeoutMs > 0) {
+                // These bound only synchronous calls (GetRequestStream, GetResponse); an asynchronous
+                // caller must enforce its own timeout, as ReportModuleStartup does.
+                request.Timeout = timeoutMs;
+                request.ReadWriteTimeout = timeoutMs;
+            }
         
             request.Headers.Add("X-Gloebit-Module-Version", MODULE_VERSION);
             request.Headers.Add("X-Gloebit-Platform-Version", OpenSim.VersionInfo.Version.Trim());
@@ -1170,6 +1239,11 @@ namespace Gloebit.GloebitMoneyModule {
                             return null;
                         }
                 
+                        if (signModuleReport) {
+                            // Signs the body exactly as written below; headers must be set before the body is.
+                            request.Headers.Add("X-Gloebit-Signature", GloebitCallbackSignature.ComputeModuleReport(m_secret, paramString));
+                        }
+
                         // Byte encode paramString and write to requestStream
                         postData = System.Text.Encoding.UTF8.GetBytes(paramString);
                         request.ContentLength = postData.Length;

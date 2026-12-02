@@ -24,7 +24,8 @@ namespace Gloebit.GloebitMoneyModule
 {
     /// <summary>
     /// Signs the enact/consume/cancel callback urls this module gives Gloebit, so the
-    /// /gloebit/transaction handler only acts on urls this module built.
+    /// /gloebit/transaction handler only acts on urls this module built, and signs the startup
+    /// report this module sends Gloebit (ComputeModuleReport), so Gloebit knows it came from this app.
     /// The signature is an HMAC-SHA256 of the transaction id and requested state, keyed with the app's secret,
     /// which only this module and Gloebit know.  Gloebit calls the urls exactly as given, so it needs no change.
     /// </summary>
@@ -39,6 +40,18 @@ namespace Gloebit.GloebitMoneyModule
         public static string Compute(string secret, string transactionID, string state)
         {
             string message = String.Format("gloebit-hold-callback\n{0}\n{1}", transactionID.ToLowerInvariant(), state);
+            byte[] hash = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret ?? String.Empty), Encoding.UTF8.GetBytes(message));
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// ComputeModuleReport returns the hex signature for a startup report body: an HMAC-SHA256,
+        /// keyed with the app's secret, of "gloebit-module-report\n" followed by body exactly as sent.
+        /// Gloebit's /module-report endpoint computes the same to verify it.
+        /// </summary>
+        public static string ComputeModuleReport(string secret, string body)
+        {
+            string message = "gloebit-module-report\n" + body;
             byte[] hash = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret ?? String.Empty), Encoding.UTF8.GetBytes(message));
             return Convert.ToHexString(hash).ToLowerInvariant();
         }
