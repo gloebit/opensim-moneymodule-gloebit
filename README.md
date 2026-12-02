@@ -49,6 +49,17 @@ Pre-built DLLs for older OpenSim versions are available [here](http://dev.gloebi
 2. Configure the plugin
   * Follow the instructions [here](http://dev.gloebit.com/opensim/configuration-instructions/).
 
+## Startup report
+
+When each region starts, the module sends Gloebit a short report, signed with your app's `GLBSecret`:
+
+- your app key, and the region's id and name
+- your grid's name and nick
+- the Gloebit module version (including its build)
+- OpenSim's version text, as `show version` prints it (including OpenSim's git commit when built from git, and the .NET runtime and OS)
+
+It contains nothing about your users or their transactions. It lets us see which OpenSim and module builds are in use, so we can tell you when a release affects your grid and help quickly when something goes wrong. It is sent in the background and never affects the region if it fails. To turn it off, add `GLBReportStartup = false` to the `[Gloebit]` section of your config.
+
 ## Using SQLite
 
 If your sim uses SQLite, give Gloebit its own database file. By default Gloebit stores its tables in the `[DatabaseService]` database, which for SQLite is the same `OpenSim.db` file the region writes to. SQLite allows only one writer per file at a time, so the two can collide with a `database is locked` error. A separate file reduces that contention (Gloebit's own tables still share their file). Add this to the `[Gloebit]` section of your config, replacing any existing `GLBSpecific*` lines, and restart:

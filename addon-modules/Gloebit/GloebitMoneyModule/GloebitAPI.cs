@@ -247,6 +247,23 @@ namespace Gloebit.GloebitMoneyModule {
         /// <returns>The authenticated User object containing the access token necessary for enacting Gloebit functionality on behalf of this user.</returns>
         /// <param name="user">GloebitUser for which this app is asking for permission to enact Gloebit functionality.</param>
         /// <param name="auth_code">Authorization Code returned to the redirect_uri from the Gloebit Authorize endpoint.</param>
+        /// <summary>
+        /// ReportModuleStartup sends report (this app, region, grid and versions) to Gloebit's
+        /// /module-report endpoint, signed with this app's secret so Gloebit knows it came from
+        /// this app.  The response is not used.  Building the request writes its body on the
+        /// calling thread, so call this off the region-startup thread.
+        /// </summary>
+        /// <param name="report">the report's fields, sent as a JSON object.</param>
+        public void ReportModuleStartup(OSDMap report) {
+            bool signModuleReport = true;
+            HttpWebRequest request = BuildGloebitRequest("module-report", "POST", null, "application/json", report, signModuleReport);
+            if (request == null) {
+                return;
+            }
+            CompletionCallback ignoreResponse = null;
+            request.BeginGetResponse(GloebitWebResponseCallback, new GloebitRequestState(request, ignoreResponse));
+        }
+
         public void ExchangeAccessToken(GloebitUser user, string auth_code, Uri baseURI) {
             
             m_log.InfoFormat("[GLOEBITMONEYMODULE] GloebitAPI.ExchangeAccessToken AgentID:{0}", user.PrincipalID);
@@ -1126,7 +1143,8 @@ namespace Gloebit.GloebitMoneyModule {
         /// <param name="user">GloebitUser object for this authenticated user if one exists.</param>
         /// <param name="content_type">content type of post/put request  -- eg: "application/json", "application/x-www-form-urlencoded".</param>
         /// <param name="paramMap">parameter map for body of request.</param>
-        private HttpWebRequest BuildGloebitRequest(string relativeURL, string method, GloebitUser user, string contentType = "", OSDMap paramMap = null) {
+        /// <param name="signModuleReport">if true, sign the body as a startup report (X-Gloebit-Signature).</param>
+        private HttpWebRequest BuildGloebitRequest(string relativeURL, string method, GloebitUser user, string contentType = "", OSDMap paramMap = null, bool signModuleReport = false) {
             
             // combine Gloebit base url with endpoint and query args in relative url.
             Uri requestURI = new Uri(m_url, relativeURL);
@@ -1166,6 +1184,11 @@ namespace Gloebit.GloebitMoneyModule {
                             return null;
                         }
                 
+                        if (signModuleReport) {
+                            // Signs the body exactly as written below; headers must be set before the body is.
+                            request.Headers.Add("X-Gloebit-Signature", GloebitCallbackSignature.ComputeModuleReport(m_secret, paramString));
+                        }
+
                         // Byte encode paramString and write to requestStream
                         postData = System.Text.Encoding.UTF8.GetBytes(paramString);
                         request.ContentLength = postData.Length;
