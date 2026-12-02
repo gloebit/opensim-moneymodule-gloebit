@@ -100,14 +100,23 @@ namespace Gloebit.GloebitMoneyModule {
         /// </summary>
         public static string RunningVersionNumber() {
             try {
-                object running = typeof(OpenSim.VersionInfo).GetField("VersionNumber").GetRawConstantValue();
-                if (running is string runningNumber && runningNumber.Length > 0) {
+                if (RunningField("VersionNumber") is string runningNumber && runningNumber.Length > 0) {
                     return runningNumber;
                 }
             } catch (Exception) {
                 // fall through to the built-against value
             }
             return OpenSim.VersionInfo.VersionNumber;
+        }
+
+        /// <summary>
+        /// RunningField returns the running OpenSim's value of the named VersionInfo field: its
+        /// constant value when it's a const, or its current value if a later OpenSim makes it a
+        /// static readonly field (GetRawConstantValue throws for those).
+        /// </summary>
+        private static object RunningField(string name) {
+            FieldInfo field = typeof(OpenSim.VersionInfo).GetField(name);
+            return field.IsLiteral ? field.GetRawConstantValue() : field.GetValue(null);
         }
 
         /// <summary>
@@ -118,9 +127,8 @@ namespace Gloebit.GloebitMoneyModule {
             string builtNumber = OpenSim.VersionInfo.VersionNumber;
             int builtFlavour = (int)OpenSim.VersionInfo.VERSION_FLAVOUR;
 
-            Type versionInfo = typeof(OpenSim.VersionInfo);
-            object runningNumber = versionInfo.GetField("VersionNumber").GetRawConstantValue();
-            object runningFlavour = versionInfo.GetField("VERSION_FLAVOUR").GetRawConstantValue();
+            object runningNumber = RunningVersionNumber();
+            object runningFlavour = RunningField("VERSION_FLAVOUR");
 
             if (builtNumber == (string)runningNumber && builtFlavour == Convert.ToInt32(runningFlavour)) {
                 return null;
