@@ -245,6 +245,10 @@ namespace Gloebit.GloebitMoneyModule {
         /// </summary>
         public const int REPORT_TIMEOUT_MS = 5000;
 
+        // s_reportRejectionLogged is 1 once a rejected (403) startup report has been logged at
+        // Warn, so a misconfigured sim warns once per process rather than once per region.
+        private static int s_reportRejectionLogged = 0;
+
         /// <summary>
         /// ReportModuleStartup sends report (this app, region, grid and versions) to Gloebit's
         /// /module-report endpoint, signed with this app's secret so Gloebit knows it came from
@@ -262,24 +266,38 @@ namespace Gloebit.GloebitMoneyModule {
             if (request == null) {
                 return;
             }
+            System.Threading.RegisteredWaitHandle timeoutWait = null;
+            object noState = null;
             IAsyncResult pending = request.BeginGetResponse(ar => {
                 try {
                     using (WebResponse response = request.EndGetResponse(ar)) {
                     }
                 } catch (WebException e) {
+                    HttpWebResponse rejected = e.Response as HttpWebResponse;
+                    bool isRejection = rejected != null && rejected.StatusCode == HttpStatusCode.Forbidden;
                     e.Response?.Dispose();
-                    m_log.DebugFormat("[GLOEBITMONEYMODULE] Startup report not accepted: {0}", e.Message);
+                    if (isRejection && System.Threading.Interlocked.Exchange(ref s_reportRejectionLogged, 1) == 0) {
+                        // Gloebit didn't recognize the app or its signature: likely a wrong GLBKey or GLBSecret.
+                        m_log.WarnFormat("[GLOEBITMONEYMODULE] Gloebit rejected this sim's startup report (403); check GLBKey and GLBSecret.  Further rejections are logged at debug.");
+                    } else {
+                        m_log.DebugFormat("[GLOEBITMONEYMODULE] Startup report not accepted: {0}", e.Message);
+                    }
                 } catch (Exception e) {
                     m_log.DebugFormat("[GLOEBITMONEYMODULE] Startup report failed: {0}", e.Message);
+                } finally {
+                    // Done: drop the timeout below.  (If this runs before it's registered, the wait
+                    // still sees the completed handle and does nothing.)
+                    timeoutWait?.Unregister(null);
                 }
-            }, null);
+            }, noState);
             // Abort the request if it hasn't completed within REPORT_TIMEOUT_MS; the callback above
             // then sees a WebException (RequestCanceled) and logs it at debug.
-            System.Threading.ThreadPool.RegisterWaitForSingleObject(pending.AsyncWaitHandle, (state, timedOut) => {
+            bool executeOnlyOnce = true;
+            timeoutWait = System.Threading.ThreadPool.RegisterWaitForSingleObject(pending.AsyncWaitHandle, (state, timedOut) => {
                 if (timedOut) {
                     request.Abort();
                 }
-            }, null, REPORT_TIMEOUT_MS, true);
+            }, noState, REPORT_TIMEOUT_MS, executeOnlyOnce);
         }
 
         /// <summary>

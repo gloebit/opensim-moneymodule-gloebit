@@ -785,7 +785,7 @@ namespace Gloebit.GloebitMoneyModule
             if (!m_reportStartup || String.IsNullOrEmpty(m_secret) || m_apiW == null) {
                 return;
             }
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+            System.Threading.ThreadPool.QueueUserWorkItem(_ => {
                 try {
                     OSDMap report = new OSDMap();
                     report["client-id"] = m_key;
@@ -800,7 +800,7 @@ namespace Gloebit.GloebitMoneyModule
                 } catch (Exception e) {
                     m_log.DebugFormat("[GLOEBITMONEYMODULE] Startup report for region {0} not sent: {1}", scene.RegionInfo.RegionID, e.Message);
                 }
-            }, null);
+            });
         }
 
         private void OnSimulatorFeaturesRequest(UUID agentID, ref OSDMap features, Scene scene)
