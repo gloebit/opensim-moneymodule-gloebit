@@ -62,8 +62,9 @@
     ;;;;; STARTUP REPORT ;;;;;
     ;; When each region starts, Gloebit's module sends Gloebit a short report,
     ;; signed with GLBSecret: your app key, the region's id and name, the grid's
-    ;; name, the module version, and OpenSim's version text (as `show version`
-    ;; prints it, including its git commit and .NET runtime).  It helps us tell
+    ;; name and nick, the module version, OpenSim's version text (as `show version`
+    ;; prints it, including its git commit and .NET runtime), and the time sent.
+    ;; If Gloebit can't be reached it gives up after 5 seconds.  It helps us tell
     ;; you when a release affects your grid and diagnose problems quickly.  It
     ;; contains nothing about your users.  Set to false to turn it off.
     ; GLBReportStartup = true

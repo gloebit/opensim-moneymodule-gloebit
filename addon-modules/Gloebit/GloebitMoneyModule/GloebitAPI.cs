@@ -240,6 +240,40 @@ namespace Gloebit.GloebitMoneyModule {
         }
         
         /// <summary>
+        /// REPORT_TIMEOUT_MS bounds how long sending a startup report can hold its thread while it
+        /// connects and writes the body.
+        /// </summary>
+        public const int REPORT_TIMEOUT_MS = 5000;
+
+        /// <summary>
+        /// ReportModuleStartup sends report (this app, region, grid and versions) to Gloebit's
+        /// /module-report endpoint, signed with this app's secret so Gloebit knows it came from
+        /// this app.  Building the request connects and writes its body on the calling thread,
+        /// for at most REPORT_TIMEOUT_MS, so call this off the region-startup thread.  The
+        /// response is only closed; a failure is logged at debug level, not as an error, since
+        /// the report is optional.
+        /// </summary>
+        /// <param name="report">the report's fields, sent as a JSON object.</param>
+        public void ReportModuleStartup(OSDMap report) {
+            bool signModuleReport = true;
+            HttpWebRequest request = BuildGloebitRequest("module-report", "POST", null, "application/json", report, signModuleReport, REPORT_TIMEOUT_MS);
+            if (request == null) {
+                return;
+            }
+            request.BeginGetResponse(ar => {
+                try {
+                    using (WebResponse response = request.EndGetResponse(ar)) {
+                    }
+                } catch (WebException e) {
+                    e.Response?.Dispose();
+                    m_log.DebugFormat("[GLOEBITMONEYMODULE] Startup report not accepted: {0}", e.Message);
+                } catch (Exception e) {
+                    m_log.DebugFormat("[GLOEBITMONEYMODULE] Startup report failed: {0}", e.Message);
+                }
+            }, null);
+        }
+
+        /// <summary>
         /// Begins request to exchange an authorization code granted from the Authorize endpoint for an access token necessary for enacting Gloebit functionality on behalf of this user.
         /// This begins the second phase of the OAuth2 process.  It is activated by the redirect_uri of the Authorize function.
         /// This occurs completely behind the scenes for security purposes.
@@ -247,23 +281,6 @@ namespace Gloebit.GloebitMoneyModule {
         /// <returns>The authenticated User object containing the access token necessary for enacting Gloebit functionality on behalf of this user.</returns>
         /// <param name="user">GloebitUser for which this app is asking for permission to enact Gloebit functionality.</param>
         /// <param name="auth_code">Authorization Code returned to the redirect_uri from the Gloebit Authorize endpoint.</param>
-        /// <summary>
-        /// ReportModuleStartup sends report (this app, region, grid and versions) to Gloebit's
-        /// /module-report endpoint, signed with this app's secret so Gloebit knows it came from
-        /// this app.  The response is not used.  Building the request writes its body on the
-        /// calling thread, so call this off the region-startup thread.
-        /// </summary>
-        /// <param name="report">the report's fields, sent as a JSON object.</param>
-        public void ReportModuleStartup(OSDMap report) {
-            bool signModuleReport = true;
-            HttpWebRequest request = BuildGloebitRequest("module-report", "POST", null, "application/json", report, signModuleReport);
-            if (request == null) {
-                return;
-            }
-            CompletionCallback ignoreResponse = null;
-            request.BeginGetResponse(GloebitWebResponseCallback, new GloebitRequestState(request, ignoreResponse));
-        }
-
         public void ExchangeAccessToken(GloebitUser user, string auth_code, Uri baseURI) {
             
             m_log.InfoFormat("[GLOEBITMONEYMODULE] GloebitAPI.ExchangeAccessToken AgentID:{0}", user.PrincipalID);
@@ -1144,13 +1161,18 @@ namespace Gloebit.GloebitMoneyModule {
         /// <param name="content_type">content type of post/put request  -- eg: "application/json", "application/x-www-form-urlencoded".</param>
         /// <param name="paramMap">parameter map for body of request.</param>
         /// <param name="signModuleReport">if true, sign the body as a startup report (X-Gloebit-Signature).</param>
-        private HttpWebRequest BuildGloebitRequest(string relativeURL, string method, GloebitUser user, string contentType = "", OSDMap paramMap = null, bool signModuleReport = false) {
+        /// <param name="timeoutMs">if positive, the request's Timeout and ReadWriteTimeout; otherwise the defaults.</param>
+        private HttpWebRequest BuildGloebitRequest(string relativeURL, string method, GloebitUser user, string contentType = "", OSDMap paramMap = null, bool signModuleReport = false, int timeoutMs = 0) {
             
             // combine Gloebit base url with endpoint and query args in relative url.
             Uri requestURI = new Uri(m_url, relativeURL);
         
             // Create http web request from URL
             HttpWebRequest request = (HttpWebRequest) WebRequest.Create(requestURI);
+            if (timeoutMs > 0) {
+                request.Timeout = timeoutMs;            // connecting and getting the request stream
+                request.ReadWriteTimeout = timeoutMs;   // writing the body
+            }
         
             request.Headers.Add("X-Gloebit-Module-Version", MODULE_VERSION);
             request.Headers.Add("X-Gloebit-Platform-Version", OpenSim.VersionInfo.Version.Trim());
