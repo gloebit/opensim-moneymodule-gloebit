@@ -59,7 +59,7 @@ When each region starts, the module sends Gloebit a short report, signed with yo
 - OpenSim's version text, as `show version` prints it (including OpenSim's git commit when built from git, and the .NET runtime and OS)
 - the time it was sent
 
-It contains nothing about your users or their transactions. It lets us see which OpenSim and module builds are in use, so we can tell you when a release affects your grid and help quickly when something goes wrong. It is sent in the background and never affects the region if it fails. To turn it off, add `GLBReportStartup = false` to the `[Gloebit]` section of your config.
+It contains nothing about your users or their transactions. It lets us see which OpenSim and module builds are in use, so we can tell you when a release affects your grid and help quickly when something goes wrong. It is sent in the background and never affects the region if it fails. To turn it off, add `GLBReportStartup = false` to the `[Gloebit]` section of your config. That only stops the startup report: every request the module makes to Gloebit (purchases, balances, authorization) still carries the module and OpenSim version in its headers, as it has since module 0.6.0.
 
 ## Using SQLite
 
