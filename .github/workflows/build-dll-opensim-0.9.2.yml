@@ -25,10 +25,9 @@ jobs:
     runs-on: ubuntu-latest
     # OpenSim 0.9.2's build needs Mono's msbuild; the official Mono image has it.
     container: mono:6.12
+    # No apt-get: the image is Debian buster, whose mirrors are gone. actions/checkout downloads
+    # the sources as tarballs when git isn't installed, which is all this build needs.
     steps:
-      - name: Install git
-        run: apt-get update && apt-get install -y git
-
       - name: Checkout Gloebit module
         uses: actions/checkout@v4
 
