@@ -1,0 +1,82 @@
+# Build the Gloebit DLL for OpenSim 0.9.2.2 (.NET Framework / Mono).
+#
+# This branch (opensim-0.9.2) is the module line for grids on OpenSim 0.9.2.x, which can't load
+# the .NET 8 builds made from master. OpenSim's own 0.9.2.2 branch is frozen (last change
+# 2023-03-29), so there is no weekly build: the DLL is rebuilt whenever this branch changes,
+# and a release is published when a tag named build-<N>-opensim-0.9.2 is pushed.
+#
+# One DLL serves every platform: it is .NET Framework IL, loaded by Mono on Linux/macOS and by
+# .NET Framework on Windows.
+name: Build Gloebit DLL (OpenSim 0.9.2)
+
+on:
+  push:
+    branches: [opensim-0.9.2]
+    tags: ['build-*-opensim-0.9.2']
+  pull_request:
+    branches: [opensim-0.9.2]
+  workflow_dispatch:
+
+env:
+  OPENSIM_REF: 0.9.2.2
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # OpenSim 0.9.2's build needs Mono's msbuild; the official Mono image has it.
+    container: mono:6.12
+    steps:
+      - name: Install git
+        run: apt-get update && apt-get install -y git
+
+      - name: Checkout Gloebit module
+        uses: actions/checkout@v4
+
+      - name: Checkout OpenSim ${{ env.OPENSIM_REF }}
+        uses: actions/checkout@v4
+        with:
+          repository: opensim/opensim
+          ref: ${{ env.OPENSIM_REF }}
+          path: opensim
+
+      - name: Add the Gloebit module to OpenSim
+        run: cp -r addon-modules/Gloebit opensim/addon-modules/
+
+      - name: Generate project files
+        working-directory: opensim
+        run: ./runprebuild.sh
+
+      - name: Build
+        working-directory: opensim
+        run: msbuild /p:Configuration=Release /verbosity:minimal OpenSim.sln
+
+      - name: Name the DLL
+        id: dll
+        run: |
+          test -f opensim/bin/Gloebit.dll
+          name="Gloebit--${OPENSIM_REF}--$(echo "$GITHUB_SHA" | cut -c1-7).dll"
+          cp opensim/bin/Gloebit.dll "$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gloebit-opensim-${{ env.OPENSIM_REF }}
+          path: ${{ steps.dll.outputs.name }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/build-')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gloebit-opensim-${{ env.OPENSIM_REF }}
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Gloebit--*.dll --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" --notes "Gloebit Money Module DLL for OpenSim ${OPENSIM_REF} (.NET Framework / Mono). One DLL for Linux, Windows and macOS: copy it to OpenSim's bin directory as Gloebit.dll and restart. Configure per http://dev.gloebit.com/opensim/configuration-instructions/"
