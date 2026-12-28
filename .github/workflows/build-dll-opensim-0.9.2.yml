@@ -38,6 +38,18 @@ jobs:
           ref: ${{ env.OPENSIM_REF }}
           path: opensim
 
+      - name: Stamp the build into MODULE_VERSION
+        # tag build-94-opensim-0.9.2 -> "0.6.0+build-94-opensim-0.9.2"; other builds -> "...+git-<sha>-opensim-0.9.2"
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/build-*) stamp="${GITHUB_REF#refs/tags/}" ;;
+            *) stamp="git-$(echo "$GITHUB_SHA" | cut -c1-7)-opensim-0.9.2" ;;
+          esac
+          f=addon-modules/Gloebit/GloebitMoneyModule/GloebitAPI.cs
+          grep -q 'MODULE_VERSION = "0.6.0+opensim-0.9.2"' "$f"
+          sed -i "s/MODULE_VERSION = \"0.6.0+opensim-0.9.2\"/MODULE_VERSION = \"0.6.0+${stamp}\"/" "$f"
+          grep -n 'MODULE_VERSION = ' "$f"
+
       - name: Add the Gloebit module to OpenSim
         run: cp -r addon-modules/Gloebit opensim/addon-modules/
 
@@ -77,5 +89,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" Gloebit--*.dll --repo "$GITHUB_REPOSITORY" \
+          # --latest=false: "Latest" must stay master's .NET 8 build for OpenSim 0.9.3
+          gh release create "$GITHUB_REF_NAME" Gloebit--*.dll --repo "$GITHUB_REPOSITORY" --latest=false \
             --title "$GITHUB_REF_NAME" --notes "Gloebit Money Module DLL for OpenSim ${OPENSIM_REF} (.NET Framework / Mono). One DLL for Linux, Windows and macOS: copy it to OpenSim's bin directory as Gloebit.dll and restart. Configure per http://dev.gloebit.com/opensim/configuration-instructions/"
