@@ -80,24 +80,38 @@ jobs:
           SHA: ${{ steps.pr.outputs.sha }}
           BR: ${{ steps.pr.outputs.branch }}
           PR: ${{ steps.pr.outputs.number }}
+          REPO: ${{ github.repository }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch -q origin master
+          {
+            echo "[$TARGET] $(cat ../title.txt)"
+            echo
+            echo "Backport of #$PR to $TARGET."
+            echo
+            echo "(cherry picked from commit $SHA)"
+          } > ../msg.txt
           if git ls-remote --exit-code --heads origin "$BR" > /dev/null; then
-            echo "result=exists" >> "$GITHUB_OUTPUT"
+            # An earlier run pushed the branch. If it never got a PR (e.g. opening one was
+            # refused), open it now; otherwise there's nothing to do.
+            if [ "$(gh pr list --repo "$REPO" --head "$BR" --state all --json number --jq length)" = 0 ]; then
+              echo "result=picked" >> "$GITHUB_OUTPUT"
+            else
+              echo "result=exists" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
           git switch -c "$BR"
-          # The PR's change: its commit against its first parent (master's side, for a merge
-          # commit), leaving out .github/ (see the header). If any of it doesn't apply, none of
-          # it is committed and the master PR gets a comment instead.
-          git diff --binary "$SHA^1" "$SHA" -- . ':(exclude).github' > ../change.patch
+          # The PR's whole change as GitHub shows it (base to head), so squash, rebase and merge
+          # commits all backport the same, leaving out .github/ (see the header). If any of it
+          # doesn't apply, none of it is committed and the master PR gets a comment instead.
+          gh pr diff "$PR" --repo "$REPO" > ../change.patch
           if [ ! -s ../change.patch ]; then
-            echo "result=empty" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "gh pr diff returned nothing for #$PR" >&2
+            exit 1
           fi
-          if ! git apply --3way --index ../change.patch 2> ../apply.err; then
+          if ! git apply --3way --index --exclude='.github/*' ../change.patch 2> ../apply.err; then
             cat ../apply.err >&2
             git diff --name-only --diff-filter=U > ../conflicts.txt || true
             grep '^error:' ../apply.err > ../apply-errors.txt || true
@@ -111,13 +125,6 @@ jobs:
             exit 0
           fi
           git diff --cached --stat
-          {
-            echo "[$TARGET] $(cat ../title.txt)"
-            echo
-            echo "Backport of #$PR to $TARGET."
-            echo
-            echo "(cherry picked from commit $SHA)"
-          } > ../msg.txt
           git commit -q -F ../msg.txt --author "$(git log -1 --format='%an <%ae>' "$SHA")"
           git push -q origin "$BR"
           echo "result=picked" >> "$GITHUB_OUTPUT"
