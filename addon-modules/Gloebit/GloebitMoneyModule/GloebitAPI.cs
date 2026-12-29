@@ -29,6 +29,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web;
 using log4net;
@@ -46,10 +47,25 @@ namespace Gloebit.GloebitMoneyModule {
     public class GloebitAPI {
         private static readonly ILog m_log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
 
+        /// <summary>
+        /// MODULE_VERSION is sent to Gloebit on every request, with the OpenSim version, so Gloebit can tell
+        /// which grids run a module with signed callbacks.  0.6.0 is the first to send it.
+        /// </summary>
+        public const string MODULE_VERSION = "0.6.0+opensim-0.9.2";
+
         public readonly string m_key;
         private string m_keyAlias;
         private string m_secret;
         public readonly Uri m_url;
+
+        // One-time values sent as the OAuth state of each auth request (Gloebit echoes it back), so /gloebit/auth_complete only links an agent
+        // to a Gloebit account when that agent was sent to Gloebit by this region.  Kept in memory: a region
+        // restart only means the user has to start linking again.
+        private static readonly TimeSpan AUTH_NONCE_LIFETIME = TimeSpan.FromHours(1);
+        // Older nonces for an agent are dropped past this many, so repeated auth prompts can't grow the map without limit.
+        private const int MAX_AUTH_NONCES_PER_AGENT = 3;
+        // agent id (lower case) --> its outstanding nonces and their expiry times, oldest first
+        private readonly Dictionary<string, List<KeyValuePair<string, DateTime>>> m_authNonces = new Dictionary<string, List<KeyValuePair<string, DateTime>>>();
 
 
         
@@ -122,6 +138,67 @@ namespace Gloebit.GloebitMoneyModule {
         }
 
         /// <summary>
+        /// Issues a one-time value for an authorization request for agentId, valid for AUTH_NONCE_LIFETIME.
+        /// </summary>
+        private string IssueAuthNonce(string agentId) {
+            string nonce = GloebitCallbackSignature.RandomHex(16);
+            string agent = agentId.ToLowerInvariant();
+            DateTime now = DateTime.UtcNow;
+            lock (m_authNonces) {
+                List<KeyValuePair<string, DateTime>> nonces;
+                if (!m_authNonces.TryGetValue(agent, out nonces)) {
+                    nonces = new List<KeyValuePair<string, DateTime>>();
+                    m_authNonces[agent] = nonces;
+                }
+                nonces.RemoveAll(n => n.Value < now);
+                nonces.Add(new KeyValuePair<string, DateTime>(nonce, now + AUTH_NONCE_LIFETIME));
+                if (nonces.Count > MAX_AUTH_NONCES_PER_AGENT) {
+                    nonces.RemoveRange(0, nonces.Count - MAX_AUTH_NONCES_PER_AGENT);
+                }
+            }
+            return nonce;
+        }
+
+        /// <summary>
+        /// Reports whether signature is valid for the hold callback requesting state for transactionID.
+        /// Every state needs one, cancel included: this module has signed all three hold urls since 0.6.0.
+        /// A transaction submitted by an older version, or before the secret changed, carries no valid
+        /// signature, so its callbacks are refused, cancel included: Gloebit's transaction processor retries
+        /// it until it lands on the dead-letter queue, which flags it to Gloebit for resolution by hand.
+        /// An invalid signature also covers a missing or malformed id, so ProcessStateRequest only sees
+        /// ids this module signed.
+        /// </summary>
+        public bool IsValidHoldCallback(string transactionID, string state, string signature) {
+            return GloebitCallbackSignature.IsValid(m_secret, transactionID, state, signature);
+        }
+
+        /// <summary>
+        /// Reports whether nonce was issued for agentId and hasn't expired, and uses it up, so it can only be redeemed once.
+        /// </summary>
+        public bool RedeemAuthNonce(string agentId, string nonce) {
+            if (String.IsNullOrEmpty(agentId) || String.IsNullOrEmpty(nonce)) {
+                return false;
+            }
+            string agent = agentId.ToLowerInvariant();
+            lock (m_authNonces) {
+                List<KeyValuePair<string, DateTime>> nonces;
+                if (!m_authNonces.TryGetValue(agent, out nonces)) {
+                    return false;
+                }
+                int index = nonces.FindIndex(n => n.Key == nonce);
+                if (index < 0) {
+                    return false;
+                }
+                DateTime expires = nonces[index].Value;
+                nonces.RemoveAt(index);
+                if (nonces.Count == 0) {
+                    m_authNonces.Remove(agent);
+                }
+                return expires >= DateTime.UtcNow;
+            }
+        }
+
+        /// <summary>
         /// Request Authorization for this grid/region to enact Gloebit functionality on behalf of the specified OpenSim user.
         /// Sends Authorize URL to user which will launch a Gloebit authorize dialog.  If the user launches the URL and approves authorization from a Gloebit account, an authorization code will be returned to the redirect_uri.
         /// This is how a user links a Gloebit account to this OpenSim account.
@@ -143,10 +220,9 @@ namespace Gloebit.GloebitMoneyModule {
             auth_params["scope"] = "balance transact";
             auth_params["redirect_uri"] = BuildAuthCallbackURL(baseURI, user.PrincipalID).ToString();
             auth_params["response_type"] = "code";
+            auth_params["state"] = IssueAuthNonce(user.PrincipalID);
             auth_params["user"] = userName;
             auth_params["uid"] = user.PrincipalID;
-            // TODO - make use of 'state' param for XSRF protection
-            // auth_params["state"] = ???;
 
             string query_string = BuildURLEncodedParamString(auth_params);
 
@@ -203,9 +279,14 @@ namespace Gloebit.GloebitMoneyModule {
 
                         string token = responseDataMap["access_token"];
                         string app_user_id = responseDataMap["app_user_id"];
+                        string user_id_on_app = responseDataMap["user_id_on_app"];
                         bool success = false;
                         // TODO - do something to handle the "refresh_token" field properly
-                        if(!String.IsNullOrEmpty(token)) {
+                        if(!String.IsNullOrEmpty(token) && !String.Equals(user_id_on_app, user.PrincipalID, StringComparison.OrdinalIgnoreCase)) {
+                            // The code was granted for a different agent than the one it was returned for: don't link them.
+                            success = false;
+                            m_log.ErrorFormat("[GLOEBITMONEYMODULE] GloebitAPI.CompleteExchangeAccessToken refused: token is for user_id_on_app {0}, not agent {1}", user_id_on_app, user.PrincipalID);
+                        } else if(!String.IsNullOrEmpty(token)) {
                             success = true;
                             user = GloebitUser.Authorize(m_key, agentID, token, app_user_id);
                             m_log.InfoFormat("[GLOEBITMONEYMODULE] GloebitAPI.CompleteExchangeAccessToken Success User:{0}", user);
@@ -587,9 +668,9 @@ namespace Gloebit.GloebitMoneyModule {
             
             /***** Callback Params *****/
             // TODO: add a bool to transaction for whether to register callbacks.  For now, this always happens.
-            transact_params["asset-enact-hold-url"] = txn.BuildEnactURI(baseURI);
-            transact_params["asset-consume-hold-url"] = txn.BuildConsumeURI(baseURI);
-            transact_params["asset-cancel-hold-url"] = txn.BuildCancelURI(baseURI);
+            transact_params["asset-enact-hold-url"] = txn.BuildEnactURI(baseURI, m_secret);
+            transact_params["asset-consume-hold-url"] = txn.BuildConsumeURI(baseURI, m_secret);
+            transact_params["asset-cancel-hold-url"] = txn.BuildCancelURI(baseURI, m_secret);
             
             /***** DescMap Params *****/
             // TODO: make descmap optional or required in all txns and move to own section
@@ -1035,6 +1116,9 @@ namespace Gloebit.GloebitMoneyModule {
             // Create http web request from URL
             HttpWebRequest request = (HttpWebRequest) WebRequest.Create(requestURI);
         
+            request.Headers.Add("X-Gloebit-Module-Version", MODULE_VERSION);
+            request.Headers.Add("X-Gloebit-Platform-Version", OpenSim.VersionInfo.Version.Trim());
+
             // Add authorization header
             if (user != null && user.GloebitToken != "") {
                 request.Headers.Add("Authorization", String.Format("Bearer {0}", user.GloebitToken));
@@ -1156,6 +1240,12 @@ namespace Gloebit.GloebitMoneyModule {
             catch (ArgumentException e) {
                 m_log.ErrorFormat("[GLOEBITMONEYMODULE] GloebitAPI.GloebitWebResponseCallback ArgumentException e:{0}", e.Message);
             }
+            catch (Exception e) {
+                // This runs on an I/O completion thread, where any unhandled exception
+                // (e.g. an IOException on a network reset) terminates the whole OpenSim process.
+                m_log.ErrorFormat("[GLOEBITMONEYMODULE] GloebitAPI.GloebitWebResponseCallback failed: {0}", e);
+                CloseResponseStream(myRequestState);
+            }
 
         }
         
@@ -1169,41 +1259,65 @@ namespace Gloebit.GloebitMoneyModule {
             // m_log.InfoFormat("[GLOEBITMONEYMODULE] GloebitAPI.GloebitReadCallback");
             
             // Get the RequestState object from AsyncResult.
-            GloebitRequestState myRequestState = (GloebitRequestState)ar.AsyncState;
-            Stream responseStream = myRequestState.responseStream;
+            try {
+                GloebitRequestState myRequestState = (GloebitRequestState)ar.AsyncState;
+                Stream responseStream = myRequestState.responseStream;
             
-            // Handle data read.
-            int bytesRead = responseStream.EndRead( ar );
-            if (bytesRead > 0)
-            {
-                // Decode and store the bytesRead in responseData
-                Char[] charBuffer = new Char[GloebitRequestState.BUFFER_SIZE];
-                int len = myRequestState.streamDecoder.GetChars(myRequestState.bufferRead, 0, bytesRead, charBuffer, 0);
-                String str = new String(charBuffer, 0, len);
-                myRequestState.responseData.Append(str);
+                // Handle data read.
+                int bytesRead = responseStream.EndRead( ar );
+                if (bytesRead > 0)
+                {
+                    // Decode and store the bytesRead in responseData
+                    Char[] charBuffer = new Char[GloebitRequestState.BUFFER_SIZE];
+                    int len = myRequestState.streamDecoder.GetChars(myRequestState.bufferRead, 0, bytesRead, charBuffer, 0);
+                    String str = new String(charBuffer, 0, len);
+                    myRequestState.responseData.Append(str);
                 
-                // Continue reading data until
-                // responseStream.EndRead returns 0 for end of stream.
-                // TODO: should we be doing anything with result???
-                IAsyncResult result = responseStream.BeginRead(myRequestState.bufferRead, 0, GloebitRequestState.BUFFER_SIZE, GloebitReadCallBack, myRequestState);
+                    // Continue reading data until
+                    // responseStream.EndRead returns 0 for end of stream.
+                    // TODO: should we be doing anything with result???
+                    IAsyncResult result = responseStream.BeginRead(myRequestState.bufferRead, 0, GloebitRequestState.BUFFER_SIZE, GloebitReadCallBack, myRequestState);
+                }
+                else
+                {
+                    // Done Reading
+                
+                    // Close down the response stream.
+                    responseStream.Close();
+                
+                    if (myRequestState.responseData.Length <= 0) {
+                        // TODO: Is this necessarily an error if we don't have data???
+                        m_log.ErrorFormat("[GLOEBITMONEYMODULE] GloebitAPI.GloebitReadCallback error: No Data");
+                        // TODO: signal error
+                    }
+                
+                    if (myRequestState.continuation != null) {
+                        OSDMap responseDataMap = (OSDMap)OSDParser.DeserializeJson(myRequestState.responseData.ToString());
+                        myRequestState.continuation(responseDataMap);
+                    }
+                }
+            } catch (Exception e) {
+                // This runs on an I/O completion thread, where an unhandled exception terminates the whole
+                // OpenSim process.  The continuations parse the response and write to the database
+                // (e.g. GloebitUser.Authorize), so a failure there must be logged, not allowed to escape.
+                m_log.ErrorFormat("[GLOEBITMONEYMODULE] GloebitAPI.GloebitReadCallBack failed: {0}", e);
+                CloseResponseStream(ar.AsyncState as GloebitRequestState);
             }
-            else
-            {
-                // Done Reading
-                
-                // Close down the response stream.
-                responseStream.Close();
-                
-                if (myRequestState.responseData.Length <= 0) {
-                    // TODO: Is this necessarily an error if we don't have data???
-                    m_log.ErrorFormat("[GLOEBITMONEYMODULE] GloebitAPI.GloebitReadCallback error: No Data");
-                    // TODO: signal error
-                }
-                
-                if (myRequestState.continuation != null) {
-                    OSDMap responseDataMap = (OSDMap)OSDParser.DeserializeJson(myRequestState.responseData.ToString());
-                    myRequestState.continuation(responseDataMap);
-                }
+        }
+
+        /// <summary>
+        /// Closes a request's response stream after a failed callback so the HTTP connection is
+        /// released.  Close is idempotent, so a stream already closed by the success path is fine.
+        /// Never throws: callers run on I/O completion threads.
+        /// </summary>
+        private static void CloseResponseStream(GloebitRequestState requestState) {
+            if (requestState == null || requestState.responseStream == null) {
+                return;
+            }
+            try {
+                requestState.responseStream.Close();
+            } catch (Exception e) {
+                m_log.ErrorFormat("[GLOEBITMONEYMODULE] GloebitAPI failed to close response stream: {0}", e);
             }
         }
         
