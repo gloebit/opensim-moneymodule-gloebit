@@ -165,14 +165,14 @@ namespace Gloebit.GloebitMoneyModule {
 
         /// <summary>
         /// Reports whether signature is valid for the hold callback requesting state for transactionID.
-        /// A cancel needs no signature: it can only stop a purchase, never deliver one, and Gloebit's transaction
-        /// processor retries a refused cancel forever (callbacks for transactions submitted before this version,
-        /// or before the secret changed, carry no valid signature).
+        /// Every state needs one, cancel included: this module has signed all three hold urls since 0.6.0.
+        /// A transaction submitted by an older version, or before the secret changed, carries no valid
+        /// signature, so its callbacks are refused, cancel included: Gloebit's transaction processor retries
+        /// it until it lands on the dead-letter queue, which flags it to Gloebit for resolution by hand.
+        /// An invalid signature also covers a missing or malformed id, so ProcessStateRequest only sees
+        /// ids this module signed.
         /// </summary>
         public bool IsValidHoldCallback(string transactionID, string state, string signature) {
-            if (state == "cancel") {
-                return true;
-            }
             return GloebitCallbackSignature.IsValid(m_secret, transactionID, state, signature);
         }
 
