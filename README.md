@@ -19,6 +19,18 @@ This is a plugin (addon) to enable the Gloebit currency service on an OpenSim gr
 2. Configure the plugin
   * Follow the instructions [here](http://dev.gloebit.com/opensim/configuration-instructions/).
 
+## Startup report
+
+When each region starts, the module sends Gloebit a short report, signed with your app's `GLBSecret`:
+
+- your app key, and the region's id and name
+- your grid's name and nick
+- the Gloebit module version (released DLLs include their build, e.g. `0.6.0+build-95-opensim-0.9.2`)
+- OpenSim's version text, as `show version` prints it (including OpenSim's git commit when built from git, and the .NET runtime and OS)
+- the time it was sent
+
+It contains nothing about your users or their transactions. It lets us see which OpenSim and module builds are in use, so we can tell you when a release affects your grid and help quickly when something goes wrong. It is sent in the background and never affects the region if it fails. To turn it off, add `GLBReportStartup = false` to the `[Gloebit]` section of your config. That only stops the startup report: every request the module makes to Gloebit (purchases, balances, authorization) still carries the module and OpenSim version in its headers, as it has since module 0.6.0.
+
 # Understanding, Contributing to, and Porting this Plugin
 
 ## Code Organization - The breakdown of the functional layers
