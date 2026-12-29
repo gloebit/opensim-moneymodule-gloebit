@@ -581,8 +581,15 @@ namespace Gloebit.GloebitMoneyModule {
             // Two exceptions: another submission of the same id owns it, or the processor will retry the early enact.
             bool anotherSubmissionOwnsIt = (failure == GloebitAPI.TransactionFailure.RACE_CONDITION);
             bool processorWillRetry = (status == "queued" && reason == "pending");
-            if (!anotherSubmissionOwnsIt && !processorWillRetry && !txn.CancelAfterRefusedSubmission()) {
-                m_log.WarnFormat("[GLOEBITMONEYMODULE].transactU2UCompleted could not close refused transaction id:{0}; it was enacted or is being processed", txn.TransactionID);
+            if (!anotherSubmissionOwnsIt && !processorWillRetry) {
+                // Closing it writes to the database; if that fails, still tell the payer below.
+                try {
+                    if (!txn.CancelAfterRefusedSubmission()) {
+                        m_log.WarnFormat("[GLOEBITMONEYMODULE].transactU2UCompleted could not close refused transaction id:{0}; it was enacted or is being processed", txn.TransactionID);
+                    }
+                } catch (Exception e) {
+                    m_log.ErrorFormat("[GLOEBITMONEYMODULE].transactU2UCompleted failed to close refused transaction id:{0}: {1}", txn.TransactionID, e);
+                }
             }
 
             // Handle errors

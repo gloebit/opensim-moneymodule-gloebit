@@ -252,13 +252,8 @@ namespace Gloebit.GloebitMoneyModule {
         {
             bool result = false;
 
-            // Retrieve asset.  The id comes from the callback url, so it may be missing or malformed.
-            UUID transactionID;
-            if (!UUID.TryParse(transactionIDstr, out transactionID)) {
-                returnMsg = "Invalid transaction id.";
-                return false;
-            }
-            GloebitTransaction myTxn = GloebitTransaction.Get(transactionID);
+            // Retrieve asset
+            GloebitTransaction myTxn = GloebitTransaction.Get(UUID.Parse(transactionIDstr));
 
             // If no matching transaction, return false
             // TODO: is this what we want to return?
