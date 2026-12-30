@@ -1,0 +1,189 @@
+# Offer every change merged to master to the opensim-0.9.2 branch (the module line for grids on
+# OpenSim 0.9.2.x, which can't load master's .NET 8 builds).
+#
+# When a PR merges to master, this applies its change to a new branch from opensim-0.9.2, opens a PR
+# to opensim-0.9.2 for review, and starts the 0.9.2 build on it, so code that only compiles on
+# .NET 8 fails there. If it doesn't apply cleanly, it comments on the master PR instead.
+# Merging the backport PR and tagging build-<N>-opensim-0.9.2 stay manual.
+#
+# - Label a master PR "no-backport" to skip it (e.g. .NET 8-only or master-only changes).
+# - Changes under .github/ are never backported: the two branches keep their own workflows, and
+#   master's build-dll.yml on opensim-0.9.2 would also run for its build-*-opensim-0.9.2 tags.
+# - To backport a PR merged earlier, run this workflow by hand with its number.
+# - The PR is opened with GITHUB_TOKEN, and GitHub doesn't run pull_request workflows for those,
+#   so the 0.9.2 build is started with workflow_dispatch on the backport branch instead.
+#   Opening the PR needs the repo setting "Allow GitHub Actions to create and approve pull requests".
+name: Backport to opensim-0.9.2
+
+on:
+  # pull_request_target, not pull_request: it gets a write token for PRs from forks too. It never
+  # runs the PR's code; it only cherry-picks the commit that is already on master.
+  pull_request_target:
+    types: [closed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Number of a merged master PR to backport'
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+env:
+  TARGET: opensim-0.9.2
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  backport:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
+       !contains(github.event.pull_request.labels.*.name, 'no-backport'))
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash  # -e and -o pipefail
+    steps:
+      - name: Find the merged PR
+        id: pr
+        env:
+          PR: ${{ github.event.pull_request.number || github.event.inputs.pr }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh pr view "$PR" --repo "$REPO" --json number,title,state,mergeCommit,mergedBy,baseRefName > pr.json
+          jq . pr.json
+          if [ "$(jq -r .state pr.json)" != MERGED ] || [ "$(jq -r .baseRefName pr.json)" != master ]; then
+            echo "PR #$PR is not a merged master PR" >&2
+            exit 1
+          fi
+          {
+            echo "number=$(jq -r .number pr.json)"
+            echo "sha=$(jq -r .mergeCommit.oid pr.json)"
+            echo "merged_by=$(jq -r '.mergedBy.login // empty' pr.json)"
+            echo "branch=backport/pr-$(jq -r .number pr.json)-$TARGET"
+          } >> "$GITHUB_OUTPUT"
+          jq -r .title pr.json > title.txt
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TARGET }}
+          fetch-depth: 0
+          path: repo
+
+      - name: Apply the change to ${{ env.TARGET }}
+        id: pick
+        working-directory: repo
+        env:
+          SHA: ${{ steps.pr.outputs.sha }}
+          BR: ${{ steps.pr.outputs.branch }}
+          PR: ${{ steps.pr.outputs.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch -q origin master
+          {
+            echo "[$TARGET] $(cat ../title.txt)"
+            echo
+            echo "Backport of #$PR to $TARGET."
+            echo
+            echo "(cherry picked from commit $SHA)"
+          } > ../msg.txt
+          if git ls-remote --exit-code --heads origin "$BR" > /dev/null; then
+            # An earlier run pushed the branch. If it never got a PR (e.g. opening one was
+            # refused), open it now; otherwise there's nothing to do.
+            if [ "$(gh pr list --repo "$REPO" --head "$BR" --state all --json number --jq length)" = 0 ]; then
+              echo "result=picked" >> "$GITHUB_OUTPUT"
+            else
+              echo "result=exists" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          git switch -c "$BR"
+          # The PR's whole change as GitHub shows it (base to head), so squash, rebase and merge
+          # commits all backport the same, leaving out .github/ (see the header). If any of it
+          # doesn't apply, none of it is committed and the master PR gets a comment instead.
+          gh pr diff "$PR" --repo "$REPO" > ../change.patch
+          if [ ! -s ../change.patch ]; then
+            echo "gh pr diff returned nothing for #$PR" >&2
+            exit 1
+          fi
+          if ! git apply --3way --index --exclude='.github/*' ../change.patch 2> ../apply.err; then
+            cat ../apply.err >&2
+            git diff --name-only --diff-filter=U > ../conflicts.txt || true
+            grep '^error:' ../apply.err > ../apply-errors.txt || true
+            git reset -q --hard
+            git clean -q -fd
+            echo "result=conflict" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --cached --quiet; then
+            echo "result=empty" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --cached --stat
+          git commit -q -F ../msg.txt --author "$(git log -1 --format='%an <%ae>' "$SHA")"
+          git push -q origin "$BR"
+          echo "result=picked" >> "$GITHUB_OUTPUT"
+
+      - name: Open the backport PR and build it
+        if: steps.pick.outputs.result == 'picked'
+        env:
+          REPO: ${{ github.repository }}
+          BR: ${{ steps.pr.outputs.branch }}
+          PR: ${{ steps.pr.outputs.number }}
+          MERGED_BY: ${{ steps.pr.outputs.merged_by }}
+        run: |
+          {
+            echo "Backport of #$PR to \`$TARGET\`, for grids on OpenSim 0.9.2.x. Opened automatically when #$PR merged to master."
+            echo
+            echo "Before merging:"
+            echo "- [ ] The OpenSim 0.9.2 build passed on this branch (started below; see the Actions tab)."
+            echo "- [ ] The change makes sense on 0.9.2 (no .NET 8 or OpenSim 0.9.3-only behavior)."
+            echo
+            echo "After merging, tag \`build-<N>-$TARGET\` to publish a release, and add it to the downloads page."
+            echo "If this change shouldn't go to 0.9.2, close this PR and label #$PR \`no-backport\`."
+          } > body.md
+          reviewer=()
+          if [ -n "$MERGED_BY" ]; then reviewer=(--reviewer "$MERGED_BY" --assignee "$MERGED_BY"); fi
+          url=$(gh pr create --repo "$REPO" --base "$TARGET" --head "$BR" --title "$(head -1 msg.txt 2>/dev/null || echo "[$TARGET] $(cat title.txt)")" --body-file body.md "${reviewer[@]}")
+          echo "opened $url"
+          gh workflow run build-dll-opensim-0.9.2.yml --repo "$REPO" --ref "$BR"
+          gh pr comment "$PR" --repo "$REPO" --body "Backport to \`$TARGET\`: $url (the OpenSim 0.9.2 build is running on it)."
+
+      - name: Report a conflict
+        if: steps.pick.outputs.result == 'conflict'
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          SHA: ${{ steps.pr.outputs.sha }}
+          MERGED_BY: ${{ steps.pr.outputs.merged_by }}
+        run: |
+          {
+            if [ -n "$MERGED_BY" ]; then echo "@$MERGED_BY"; echo; fi
+            echo "This didn't apply cleanly to \`$TARGET\`, so it needs a manual backport (or a \`no-backport\` label). Conflicting files and errors:"
+            echo
+            sed 's/^/- `/; s/$/`/' conflicts.txt
+            if [ -s apply-errors.txt ]; then
+              echo
+              echo '```'
+              cat apply-errors.txt
+              echo '```'
+            fi
+            echo
+            echo '```'
+            echo "git fetch origin && git switch -c backport/pr-$PR-$TARGET origin/$TARGET"
+            echo "gh pr diff $PR | git apply --3way --exclude='.github/*'   # the whole PR, however it was merged"
+            echo "# resolve the conflicts, then commit and open a PR to $TARGET"
+            echo '```'
+          } > body.md
+          gh pr comment "$PR" --repo "$REPO" --body-file body.md
+
+      - name: Summary
+        env:
+          RESULT: ${{ steps.pick.outputs.result }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: echo "PR #$PR -> $TARGET: $RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
