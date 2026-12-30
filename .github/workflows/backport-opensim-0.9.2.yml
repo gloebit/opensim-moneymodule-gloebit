@@ -54,10 +54,16 @@ jobs:
             echo "pr=$INPUT_PR" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          gh api "repos/$REPO/commits/$SHA/pulls" > pulls.json
-          pr=$(jq -r '[.[] | select(.merged_at != null and .base.ref == "master")][0].number // empty' pulls.json)
+          # GitHub links a commit to its PR shortly after the push, not always before this runs.
+          pr=
+          for wait in 0 10 20 30 60; do
+            sleep "$wait"
+            gh api "repos/$REPO/commits/$SHA/pulls" > pulls.json
+            pr=$(jq -r '[.[] | select(.merged_at != null and .base.ref == "master")][0].number // empty' pulls.json)
+            [ -n "$pr" ] && break
+          done
           if [ -z "$pr" ]; then
-            echo "$SHA has no merged master PR (a direct push): nothing to backport"
+            echo "::warning::No merged master PR found for $SHA after 2 minutes. If this came from a PR, run this workflow by hand with its number."
             exit 0
           fi
           if jq -e --argjson n "$pr" '.[] | select(.number == $n) | .labels[].name | select(. == "no-backport")' pulls.json > /dev/null; then
