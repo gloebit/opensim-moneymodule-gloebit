@@ -16,10 +16,10 @@
 name: Backport to opensim-0.9.2
 
 on:
-  # pull_request_target, not pull_request: it gets a write token for PRs from forks too. It never
-  # runs the PR's code; it only cherry-picks the commit that is already on master.
-  pull_request_target:
-    types: [closed]
+  # A push to master, not pull_request_target: GitHub blocks pull_request_target on public repos
+  # unless an Actions policy allows it, and a push already has a write token. The find job maps the
+  # pushed commit back to its merged PR, and skips direct pushes.
+  push:
     branches: [master]
   workflow_dispatch:
     inputs:
@@ -37,11 +37,44 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
+  find:
+    runs-on: ubuntu-latest
+    outputs:
+      pr: ${{ steps.find.outputs.pr }}
+    steps:
+      - name: Find the PR that was merged
+        id: find
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_PR: ${{ github.event.inputs.pr }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "pr=$INPUT_PR" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # GitHub links a commit to its PR shortly after the push, not always before this runs.
+          pr=
+          for wait in 0 10 20 30 60; do
+            sleep "$wait"
+            gh api "repos/$REPO/commits/$SHA/pulls" > pulls.json
+            pr=$(jq -r '[.[] | select(.merged_at != null and .base.ref == "master")][0].number // empty' pulls.json)
+            [ -n "$pr" ] && break
+          done
+          if [ -z "$pr" ]; then
+            echo "::warning::No merged master PR found for $SHA after 2 minutes. If this came from a PR, run this workflow by hand with its number."
+            exit 0
+          fi
+          if jq -e --argjson n "$pr" '.[] | select(.number == $n) | .labels[].name | select(. == "no-backport")' pulls.json > /dev/null; then
+            echo "PR #$pr is labeled no-backport"
+            exit 0
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
   backport:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.merged == true &&
-       !contains(github.event.pull_request.labels.*.name, 'no-backport'))
+    needs: find
+    if: needs.find.outputs.pr != ''
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -50,7 +83,7 @@ jobs:
       - name: Find the merged PR
         id: pr
         env:
-          PR: ${{ github.event.pull_request.number || github.event.inputs.pr }}
+          PR: ${{ needs.find.outputs.pr }}
           REPO: ${{ github.repository }}
         run: |
           gh pr view "$PR" --repo "$REPO" --json number,title,state,mergeCommit,mergedBy,baseRefName > pr.json
