@@ -186,4 +186,5 @@ jobs:
         env:
           RESULT: ${{ steps.pick.outputs.result }}
           PR: ${{ steps.pr.outputs.number }}
-        run: echo "PR #$PR -> $TARGET: $RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "PR #$PR -> $TARGET: $RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
